@@ -13,6 +13,7 @@ Endpoints
   POST /api/chat    {"messages": [...]} -> gateway result (see gateway_chat.chat)
 """
 
+import json
 import os
 import uuid
 
@@ -29,6 +30,13 @@ MAX_HISTORY = int(os.getenv("CHAT_MAX_HISTORY", "20"))
 @app.get("/")
 def index():
     return send_from_directory(STATIC_DIR, "index.html")
+
+
+@app.get("/healthz")
+def healthz():
+    # Local-only check for k8s probes — no outbound call to the real gateway
+    # (gw.gateway_health() hits an external host and shouldn't gate liveness).
+    return jsonify({"status": "ok"})
 
 
 @app.get("/api/config")
@@ -60,7 +68,36 @@ def api_chat():
     if problems:
         return jsonify({"error": "configuration problems", "problems": problems}), 500
 
-    result = gw.chat(clean, trace_id=trace_id)
+    override_key = None
+    if gw.AUTH_MODE == "header":
+        value = request.headers.get(gw.AUTH_HEADER_NAME)
+        if not value:
+            return jsonify({"error": "Not authenticated"}), 401
+        override_key = value[len("bearer "):] if value.lower().startswith("bearer ") else value
+
+    # X-Chatbot-Entry lets a reverse proxy in front of this app (in a deployment that puts one
+    # there) distinguish its two routes — e.g. "ui" for a session-authenticated route serving this
+    # app's own chat page, "api" for a separately-gated route meant for direct API callers — by
+    # having the proxy set/overwrite this header per route (so it's not just echoing whatever the
+    # client sent). Defaults to "ui" when nothing sets it (e.g. running locally, or behind a proxy
+    # that doesn't implement this convention).
+    source = "api" if request.headers.get("X-Chatbot-Entry") == "api" else "ui"
+
+    # A direct API caller may set its own x-portkey-metadata._user for attribution (e.g. a
+    # script or another service tagging its own runs) — but ONLY _user. Every other key,
+    # including "app" and "source" above, stays server-controlled; an inbound x-portkey-metadata
+    # is otherwise ignored, not merged, so a caller can't inject arbitrary gateway-side metadata.
+    user = None
+    raw_metadata = request.headers.get("x-portkey-metadata")
+    if raw_metadata:
+        try:
+            parsed = json.loads(raw_metadata)
+        except ValueError:
+            parsed = {}
+        if isinstance(parsed, dict) and isinstance(parsed.get("_user"), str):
+            user = parsed["_user"][:200]
+
+    result = gw.chat(clean, trace_id=trace_id, override_key=override_key, source=source, user=user)
 
     # Optional side-by-side direct scan (prompt, and prompt + reply when there is one).
     prompt = clean[-1]["content"]

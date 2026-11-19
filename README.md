@@ -98,6 +98,50 @@ Everything that makes this secure lives in Strata Cloud Manager, not in the app.
 
 Then in `.env`: `AIGW_API_KEY` = the service key, `AIGW_MODEL` = `@<slug>/<model>`, `AIGW_CONFIG` = the `pc-...` id (or leave empty with workspace- or org-level guardrails).
 
+## Auth modes
+
+How this app gets the credential it sends to the gateway is picked by `AUTH_MODE` (`gateway_chat.py`):
+
+- **`AUTH_MODE=api_key` (default):** unchanged — the static `AIGW_API_KEY`
+  above, sent as both `Authorization: Bearer` and `x-portkey-api-key`.
+- **`AUTH_MODE=header`:** an upstream reverse proxy (an OAuth2/OIDC gateway,
+  API gateway, service mesh sidecar, ...) must already have authenticated
+  the request and set the bearer token on every request, under the header
+  named by `AUTH_HEADER_NAME` (default `X-Auth-Request-Access-Token`). That
+  token is forwarded in place of `AIGW_API_KEY` for that one request —
+  `AIGW_API_KEY` does not need to be set at all in this mode. `POST
+  /api/chat` returns `401` if the header is missing; this app runs no login
+  flow of its own in this mode.
+  - **Before trusting the default header name for your proxy:** some
+    ForwardAuth-style setups (e.g. oauth2-proxy in front of Traefik) only
+    ever put the OIDC *ID* token on the literal `Authorization` header — the
+    real access token (with usable scopes/claims) lands on a differently
+    named header instead (`X-Auth-Request-Access-Token` in oauth2-proxy's
+    case). A populated `Authorization` header is not proof it's carrying
+    the right token — decode it and check before trusting the default for a
+    new proxy.
+  - This app does **not** verify the incoming token's signature in this
+    mode — the trust boundary is the network path (only the proxy can reach
+    this app), not this code.
+- `GET /healthz` is unauthenticated in both modes, and does not call the
+  real gateway — process/container health checks never send an auth header,
+  and shouldn't gate liveness on an external dependency.
+
+## Caller-supplied attribution
+
+`POST /api/chat` accepts an inbound `x-portkey-metadata` header and, if it's
+valid JSON with a string `_user` field, uses that value as
+`x-portkey-metadata._user` on the outbound gateway call instead of the
+server's own `AIGW_USER`/`getpass.getuser()` default — so a direct API
+caller (a script, another service, a test harness, ...) can attribute its
+own turns. Every other key in an inbound `x-portkey-metadata` is ignored,
+not merged: `app` and `source` are always set server-side
+(`gateway_chat.py`'s `_gateway_headers`) and can't be overridden from the
+request. `source` itself (`"ui"` vs `"api"`) is read from the
+`X-Chatbot-Entry` header — see `web_app.py`'s `api_chat()` for how a
+deployment can wire a reverse proxy to set it per-route; it's not
+caller-settable either.
+
 ## Running on a VM
 
 Bind to all interfaces and open the port in the VM firewall or security group:

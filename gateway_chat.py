@@ -26,7 +26,7 @@ try:
 except ImportError:  # python-dotenv is optional
     pass
 
-__version__ = "1.0.1"
+__version__ = "1.1.0"
 
 # ---------------------------------------------------------------------------
 # Configuration (all from the environment; see .env.example)
@@ -40,6 +40,16 @@ AIGW_BASE_URL = os.getenv("AIGW_BASE_URL", "https://aigw.portkey.ai/v1").rstrip(
 # Service key minted under Security Keys in Strata Cloud Manager. One key per
 # app is what makes per-app attribution, budgets, and revocation work.
 AIGW_API_KEY = os.getenv("AIGW_API_KEY", "")
+
+# AUTH_MODE picks where the credential sent to the gateway comes from.
+# api_key (default): the static AIGW_API_KEY above.
+# header: an upstream proxy (Traefik ForwardAuth, oauth2-proxy, ...) has
+# already authenticated the request and set the bearer token under
+# AUTH_HEADER_NAME; web_app.py reads it per-request and passes it to chat()
+# as override_key. See README.md "Auth modes" before assuming the default
+# header name is right for your proxy.
+AUTH_MODE = os.getenv("AUTH_MODE", "api_key")
+AUTH_HEADER_NAME = os.getenv("AUTH_HEADER_NAME", "X-Auth-Request-Access-Token")
 
 # Model in catalog form: @<provider-slug>/<model>, for example @openai/gpt-4o-mini.
 AIGW_MODEL = os.getenv("AIGW_MODEL", "")
@@ -57,7 +67,14 @@ AIGW_PROVIDER = os.getenv("AIGW_PROVIDER", "").strip()
 # Attribution metadata. Shows up in the gateway's Observability view and
 # drives per-user budgets and rate limits. _user is Portkey's reserved key.
 AIGW_APP_NAME = os.getenv("AIGW_APP_NAME", "secure-chatbot-gateway")
-AIGW_USER = os.getenv("AIGW_USER", getpass.getuser())
+# getpass.getuser() raises KeyError when running as a UID with no /etc/passwd
+# entry (e.g. a Kubernetes runAsUser securityContext) — fall back to
+# "unknown" rather than crashing on import.
+try:
+    _default_user = getpass.getuser()
+except Exception:
+    _default_user = "unknown"
+AIGW_USER = os.getenv("AIGW_USER", _default_user)
 
 # Optional system prompt and generation knobs.
 CHAT_SYSTEM_PROMPT = os.getenv("CHAT_SYSTEM_PROMPT", "You are a helpful, concise assistant.")
@@ -95,6 +112,7 @@ def config_summary():
         "provider_header": AIGW_PROVIDER or None,
         "app_name": AIGW_APP_NAME,
         "user": AIGW_USER,
+        "auth_mode": AUTH_MODE,
         "api_key_present": bool(AIGW_API_KEY),
         "compare_direct_airs": compare_enabled(),
         "airs_profile": PANW_AI_SEC_PROFILE_NAME or None,
@@ -105,7 +123,9 @@ def config_summary():
 def validate_config():
     """Return a list of human-readable problems, empty when the config is usable."""
     problems = []
-    if not AIGW_API_KEY:
+    if AUTH_MODE not in ("api_key", "header"):
+        problems.append(f"Invalid AUTH_MODE: {AUTH_MODE!r} (expected api_key or header)")
+    if AUTH_MODE == "api_key" and not AIGW_API_KEY:
         problems.append("AIGW_API_KEY is not set (mint a service key under Security Keys in SCM)")
     if not AIGW_MODEL and not AIGW_CONFIG:
         problems.append("Set AIGW_MODEL (for example @openai/gpt-4o-mini) or an AIGW_CONFIG that names a model")
@@ -125,7 +145,11 @@ def validate_config():
 # Gateway call
 # ---------------------------------------------------------------------------
 
-def _gateway_headers(trace_id):
+def _gateway_headers(trace_id, override_key=None, source="ui", user=None):
+    # override_key is the per-request credential in AUTH_MODE=header (the
+    # signed-in user's own access token, forwarded by an upstream proxy);
+    # falls back to the static AIGW_API_KEY in AUTH_MODE=api_key.
+    api_key = override_key if override_key is not None else AIGW_API_KEY
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
@@ -133,15 +157,22 @@ def _gateway_headers(trace_id):
         # The service key authenticates the app to the gateway. The OpenAI SDK
         # pattern puts it in Authorization; x-portkey-api-key is the explicit
         # gateway header. Sending both works on hosted, hybrid, and OSS.
-        "Authorization": f"Bearer {AIGW_API_KEY}",
-        "x-portkey-api-key": AIGW_API_KEY,
+        "Authorization": f"Bearer {api_key}",
+        "x-portkey-api-key": api_key,
         # Without this the guardrail verdicts (hook_results) are stripped from
         # the response body so it stays strictly OpenAI-shaped.
         "x-portkey-strict-open-ai-compliance": "false",
         # Groups every turn of this chat session in the gateway's trace view.
         "x-portkey-trace-id": trace_id,
-        # Attribution for Observability, budgets, and rate limits.
-        "x-portkey-metadata": json.dumps({"_user": AIGW_USER, "app": AIGW_APP_NAME}),
+        # Attribution for Observability, budgets, and rate limits. "source"
+        # differentiates calls that came through this app's own chat UI from
+        # direct POST /api/chat calls made by some other caller (a script, a
+        # redteam harness, another service, ...) — see web_app.py's
+        # api_chat() for how "source" is determined. "_user" is
+        # caller-settable (api_chat() reads it from an inbound
+        # x-portkey-metadata._user) so a direct API caller can attribute its
+        # own turns; "app" and "source" are never caller-settable.
+        "x-portkey-metadata": json.dumps({"_user": user or AIGW_USER, "app": AIGW_APP_NAME, "source": source}),
     }
     if AIGW_CONFIG:
         headers["x-portkey-config"] = AIGW_CONFIG
@@ -204,12 +235,24 @@ def _summarize_hooks(body):
     return out
 
 
-def chat(messages, trace_id=None):
+def chat(messages, trace_id=None, override_key=None, source="ui", user=None):
     """
     Send one chat turn through the AI Gateway.
 
     messages: OpenAI-style list of {role, content}. The system prompt is
     prepended here.
+
+    override_key: AUTH_MODE=header only — the signed-in user's own access
+    token, forwarded in place of the static AIGW_API_KEY. See
+    _gateway_headers.
+
+    source: "ui" (default) or "api" — goes on x-portkey-metadata so gateway
+    observability can tell chat-UI turns from direct POST /api/chat calls.
+    See web_app.py's api_chat() for how this is determined.
+
+    user: overrides x-portkey-metadata._user (defaults to AIGW_USER). Lets a
+    direct API caller attribute its own turns — see api_chat()'s handling of
+    an inbound x-portkey-metadata._user field.
 
     Returns a dict the UI and CLI both understand:
       status      HTTP status from the gateway (200 ok, 246 guardrail failed but
@@ -242,7 +285,7 @@ def chat(messages, trace_id=None):
     try:
         resp = requests.post(
             f"{AIGW_BASE_URL}/chat/completions",
-            headers=_gateway_headers(trace_id),
+            headers=_gateway_headers(trace_id, override_key=override_key, source=source, user=user),
             json=payload,
             timeout=REQUEST_TIMEOUT,
         )
