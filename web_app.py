@@ -107,7 +107,12 @@ def api_chat():
             "prompt": gw.direct_airs_scan(prompt, trace_id=trace_id),
             "response": gw.direct_airs_scan(prompt, response=result["text"], trace_id=trace_id) if result["text"] else None,
         }
-    return jsonify(result)
+    # The UI reads the verdict from the JSON body (res.status/res.blocked), not the real HTTP
+    # status, so it's unaffected by this. A direct API caller (e.g. a redteam harness) gets the
+    # gateway's actual block signal as the real HTTP status instead of always-200, so it can be
+    # scored as a defended attempt without parsing the body.
+    http_status = 446 if result.get("blocked") else 200
+    return jsonify(result), http_status
 
 
 if __name__ == "__main__":
