@@ -6,8 +6,8 @@
 - `POST /api/chat` now returns HTTP `446` on guardrail blocks and passes through
   upstream `4xx`/`5xx` gateway errors (`502` on network failure) instead of
   always returning `200`.
-- `Dockerfile` now runs `web_app:app` under `gunicorn` (2 workers, 4 threads,
-  90s timeout) as non-root UID `10001` instead of Flask's development server as
+- `Dockerfile` now runs `web_app:app` under `gunicorn` (2 workers, 32 threads,
+  90s timeout, `HOME=/tmp`) as non-root UID `10001` instead of Flask's development server as
   `root`.
 - `gateway_chat.py` reuses a shared `requests.Session()` for outbound HTTP
   calls and reports invalid `CHAT_MAX_TOKENS` / `REQUEST_TIMEOUT` values via

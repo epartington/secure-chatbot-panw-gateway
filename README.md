@@ -160,6 +160,8 @@ docker compose up -d --build
 
 Egress from the VM needs to reach the gateway host (hosted: `aigw.portkey.ai` on 443; hybrid: your data plane). Nothing inbound is required except the web UI port you choose.
 
+If deploying the image to Kubernetes with `readOnlyRootFilesystem: true`, mount a small writable `emptyDir` at `/tmp` (gunicorn writes worker heartbeat files and, via `HOME=/tmp`, its control socket there) and run as UID `10001` to match the image's `appuser`.
+
 ## Comparison mode (API intercept vs gateway)
 
 Set `PANW_AI_SEC_API_KEY` and `PANW_AI_SEC_PROFILE_NAME` in `.env`. Each turn is then also sent straight to the Prisma AIRS scan API from the app (prompt first, then prompt + reply), and the web UI shows the direct verdict next to the gateway's. This is the fastest way to show a customer that the gateway is running the same detectors they tested through the API, with the policy and attribution moved out of the app.
