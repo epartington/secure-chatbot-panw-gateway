@@ -2,15 +2,18 @@
 """
 Web front end for the Prisma AIRS AI Gateway chatbot.
 
-A single-page chat UI plus three JSON endpoints, all served by Flask from one
+A single-page chat UI plus JSON endpoints, all served by Flask from one
 process. Nothing else to install or build. Run it on a laptop and open
 http://127.0.0.1:8000, or set WEB_HOST=0.0.0.0 on a VM and open it from your
 browser.
 
 Endpoints
   GET  /            the chat page
+  GET  /healthz     local-only liveness probe (unauthenticated, no gateway call)
   GET  /api/config  non-secret configuration summary + gateway health
-  POST /api/chat    {"messages": [...]} -> gateway result (see gateway_chat.chat)
+  POST /api/chat    {"messages": [...]} -> gateway result (HTTP 446 when blocked,
+                    200 otherwise; honors AUTH_MODE=header, X-Chatbot-Entry, and
+                    inbound x-portkey-metadata._user)
 """
 
 import json
@@ -70,10 +73,14 @@ def api_chat():
 
     override_key = None
     if gw.AUTH_MODE == "header":
-        value = request.headers.get(gw.AUTH_HEADER_NAME)
+        value = (request.headers.get(gw.AUTH_HEADER_NAME) or "").strip()
+        if value.lower() == "bearer":
+            value = ""
+        elif value.lower().startswith("bearer "):
+            value = value[len("bearer "):].strip()
         if not value:
             return jsonify({"error": "Not authenticated"}), 401
-        override_key = value[len("bearer "):] if value.lower().startswith("bearer ") else value
+        override_key = value
 
     # X-Chatbot-Entry lets a reverse proxy in front of this app (in a deployment that puts one
     # there) distinguish its two routes — e.g. "ui" for a session-authenticated route serving this
@@ -108,10 +115,17 @@ def api_chat():
             "response": gw.direct_airs_scan(prompt, response=result["text"], trace_id=trace_id) if result["text"] else None,
         }
     # The UI reads the verdict from the JSON body (res.status/res.blocked), not the real HTTP
-    # status, so it's unaffected by this. A direct API caller (e.g. a redteam harness) gets the
-    # gateway's actual block signal as the real HTTP status instead of always-200, so it can be
-    # scored as a defended attempt without parsing the body.
-    http_status = 446 if result.get("blocked") else 200
+    # status, so it's unaffected by this. Direct API callers (e.g. a redteam harness) get 446 on
+    # guardrail blocks and the upstream error status (or 502 on network failure) instead of 200.
+    gw_status = result.get("status")
+    if result.get("blocked"):
+        http_status = 446
+    elif gw_status in (200, 246):
+        http_status = 200
+    elif isinstance(gw_status, int) and 400 <= gw_status <= 599:
+        http_status = gw_status
+    else:
+        http_status = 502
     return jsonify(result), http_status
 
 

@@ -8,9 +8,12 @@ COPY gateway_chat.py web_app.py secure_chatbot_gateway.py ./
 COPY static ./static
 COPY tools ./tools
 
+RUN useradd --system --uid 10001 --no-create-home --shell /sbin/nologin appuser
+
 ENV WEB_HOST=0.0.0.0 \
     WEB_PORT=8000 \
     PYTHONUNBUFFERED=1
 
+USER 10001
 EXPOSE 8000
-CMD ["python", "web_app.py"]
+CMD ["sh", "-c", "exec gunicorn --bind ${WEB_HOST}:${WEB_PORT} --workers 2 --threads 4 --timeout 90 web_app:app"]

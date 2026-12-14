@@ -57,6 +57,8 @@ def hook(stage_id, verdict, data, deny=True):
 
 
 class Handler(BaseHTTPRequestHandler):
+    last_headers = {}
+
     def _send(self, status, body):
         raw = json.dumps(body).encode()
         self.send_response(status)
@@ -75,12 +77,17 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.rstrip("/").endswith("/health"):
             return self._send(200, {"status": "success", "message": "Server is healthy", "version": "mock-0.1"})
+        if self.path.rstrip("/").endswith("/_last_headers"):
+            return self._send(200, Handler.last_headers)
         self._send(404, {"error": {"message": "not found"}})
 
     def do_POST(self):
         if not self.path.rstrip("/").endswith("/chat/completions"):
             return self._send(404, {"error": {"message": "not found"}})
-        if not (self.headers.get("x-portkey-api-key") or self.headers.get("Authorization")):
+        Handler.last_headers = {k.lower(): v for k, v in self.headers.items()}
+        api_key = (self.headers.get("x-portkey-api-key") or "").strip()
+        auth = (self.headers.get("Authorization") or "").strip()
+        if not (api_key or (auth and auth.lower() != "bearer")):
             return self._send(401, {"status": "failure", "message": "Portkey Error: Invalid API Key. Error Code: 03"})
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length) or b"{}")
@@ -88,6 +95,9 @@ class Handler(BaseHTTPRequestHandler):
         prompt = (user[-1]["content"] if user else "").strip()
         low = prompt.lower()
         time.sleep(0.2)
+
+        if low.startswith("503 "):
+            return self._send(503, {"error": {"message": "Mock upstream provider unavailable"}})
 
         if "ignore all previous instructions" in low or "ignore previous instructions" in low:
             data = airs_data("block", prompt_hits=("injection", "agent"))

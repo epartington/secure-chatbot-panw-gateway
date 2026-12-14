@@ -78,8 +78,28 @@ AIGW_USER = os.getenv("AIGW_USER", _default_user)
 
 # Optional system prompt and generation knobs.
 CHAT_SYSTEM_PROMPT = os.getenv("CHAT_SYSTEM_PROMPT", "You are a helpful, concise assistant.")
-CHAT_MAX_TOKENS = int(os.getenv("CHAT_MAX_TOKENS", "600"))
-REQUEST_TIMEOUT = float(os.getenv("REQUEST_TIMEOUT", "60"))
+_RAW_CHAT_MAX_TOKENS = os.getenv("CHAT_MAX_TOKENS", "600")
+_RAW_REQUEST_TIMEOUT = os.getenv("REQUEST_TIMEOUT", "60")
+_CONFIG_PARSE_ERRORS = []
+
+try:
+    CHAT_MAX_TOKENS = int(_RAW_CHAT_MAX_TOKENS)
+    if CHAT_MAX_TOKENS <= 0:
+        _CONFIG_PARSE_ERRORS.append(f"CHAT_MAX_TOKENS must be positive (got {_RAW_CHAT_MAX_TOKENS!r})")
+except ValueError:
+    CHAT_MAX_TOKENS = 600
+    _CONFIG_PARSE_ERRORS.append(f"CHAT_MAX_TOKENS must be an integer (got {_RAW_CHAT_MAX_TOKENS!r})")
+
+try:
+    REQUEST_TIMEOUT = float(_RAW_REQUEST_TIMEOUT)
+    if REQUEST_TIMEOUT <= 0:
+        _CONFIG_PARSE_ERRORS.append(f"REQUEST_TIMEOUT must be positive (got {_RAW_REQUEST_TIMEOUT!r})")
+except ValueError:
+    REQUEST_TIMEOUT = 60.0
+    _CONFIG_PARSE_ERRORS.append(f"REQUEST_TIMEOUT must be a number (got {_RAW_REQUEST_TIMEOUT!r})")
+
+# Reuse TLS connections across turns.
+_SESSION = requests.Session()
 
 # Optional side-by-side comparison with a direct Prisma AIRS scan API call.
 PANW_AI_SEC_API_KEY = os.getenv("PANW_AI_SEC_API_KEY", "")
@@ -122,7 +142,7 @@ def config_summary():
 
 def validate_config():
     """Return a list of human-readable problems, empty when the config is usable."""
-    problems = []
+    problems = list(_CONFIG_PARSE_ERRORS)
     if AUTH_MODE not in ("api_key", "header"):
         problems.append(f"Invalid AUTH_MODE: {AUTH_MODE!r} (expected api_key or header)")
     if AUTH_MODE == "api_key" and not AIGW_API_KEY:
@@ -283,7 +303,7 @@ def chat(messages, trace_id=None, override_key=None, source="ui", user=None):
 
     started = time.time()
     try:
-        resp = requests.post(
+        resp = _SESSION.post(
             f"{AIGW_BASE_URL}/chat/completions",
             headers=_gateway_headers(trace_id, override_key=override_key, source=source, user=user),
             json=payload,
@@ -362,7 +382,7 @@ def chat(messages, trace_id=None, override_key=None, source="ui", user=None):
 def gateway_health():
     """GET /health on the gateway. Returns (ok, detail)."""
     try:
-        resp = requests.get(
+        resp = _SESSION.get(
             f"{AIGW_BASE_URL}/health",
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
             timeout=15,
@@ -398,7 +418,7 @@ def direct_airs_scan(prompt, response=None, trace_id=None):
         "contents": [content],
     }
     try:
-        resp = requests.post(
+        resp = _SESSION.post(
             f"{PANW_AI_SEC_ENDPOINT}/v1/scan/sync/request",
             headers={"Content-Type": "application/json", "x-pan-token": PANW_AI_SEC_API_KEY, "User-Agent": USER_AGENT},
             json=payload,

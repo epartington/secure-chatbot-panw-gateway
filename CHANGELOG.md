@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- `POST /api/chat` now returns HTTP `446` on guardrail blocks and passes through
+  upstream `4xx`/`5xx` gateway errors (`502` on network failure) instead of
+  always returning `200`.
+- `Dockerfile` now runs `web_app:app` under `gunicorn` (2 workers, 4 threads,
+  90s timeout) as non-root UID `10001` instead of Flask's development server as
+  `root`.
+- `gateway_chat.py` reuses a shared `requests.Session()` for outbound HTTP
+  calls and reports invalid `CHAT_MAX_TOKENS` / `REQUEST_TIMEOUT` values via
+  `validate_config()` instead of raising at import time.
+- `secure_chatbot_gateway.py` caps conversation history to `CHAT_MAX_HISTORY`
+  and rejects `AUTH_MODE=header` at startup.
+
+### Fixed
+- `AUTH_MODE=header` now rejects whitespace-only and bare `Bearer` header values
+  with HTTP `401`.
+
 ## [1.1.0] - 2026-11-19
 
 Changes developed and validated against a real GKE deployment of this app

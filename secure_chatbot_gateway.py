@@ -13,10 +13,16 @@ Run:  python3 secure_chatbot_gateway.py
 Web:  python3 web_app.py
 """
 
+import os
 import sys
 import uuid
 
 import gateway_chat as gw
+
+try:
+    MAX_HISTORY = max(1, int(os.getenv("CHAT_MAX_HISTORY", "20")))
+except ValueError:
+    MAX_HISTORY = 20
 
 
 def banner():
@@ -77,6 +83,8 @@ def print_direct(label, verdict):
 def main():
     banner()
     problems = gw.validate_config()
+    if gw.AUTH_MODE == "header":
+        problems.append("AUTH_MODE=header requires web_app.py behind a reverse proxy; use AUTH_MODE=api_key for the terminal CLI")
     if problems:
         print("\nConfiguration problems:")
         for p in problems:
@@ -110,7 +118,7 @@ def main():
             continue
 
         history.append({"role": "user", "content": user_input})
-        result = gw.chat(history, trace_id=trace_id)
+        result = gw.chat(history[-MAX_HISTORY:], trace_id=trace_id)
 
         print(f"\n-- gateway: HTTP {result['status']} in {result['latency_ms']} ms", end="")
         if result["headers"].get("x-portkey-provider"):
@@ -147,6 +155,8 @@ def main():
             u = result["usage"]
             print(f"   ({u.get('prompt_tokens')} prompt + {u.get('completion_tokens')} completion tokens, model {result['model']})")
         history.append({"role": "assistant", "content": result["text"]})
+        if len(history) > MAX_HISTORY:
+            history = history[-MAX_HISTORY:]
 
 
 if __name__ == "__main__":
