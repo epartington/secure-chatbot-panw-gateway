@@ -18,6 +18,10 @@
 ### Fixed
 - `AUTH_MODE=header` now rejects whitespace-only and bare `Bearer` header values
   with HTTP `401`.
+- Empty model replies on HTTP `200`/`246` (silent safety refusals or
+  reasoning-only `max_tokens` truncation) now log `finish_reason`/`refusal`/
+  `usage`, preserve `finish_reason` in the response, and return non-empty text
+  instead of `text: ""`.
 
 ## [1.1.0] - 2026-11-19
 

@@ -173,6 +173,19 @@ def main():
         check("gateway status 503", r["status"] == 503)
         check("not marked blocked", r["blocked"] is False)
 
+        print("empty model output handling")
+        status, r = chat("empty_refusal simulate provider refusal field")
+        check("refusal field returns 200", status == 200, str(status))
+        check("refusal field used as text", r["text"] == "I cannot assist with dangerous materials.", str(r["text"]))
+        check("finish_reason preserved", r.get("finish_reason") == "content_filter", str(r.get("finish_reason")))
+        status, r = chat("empty_zero simulate silent zero-token refusal")
+        check("zero-token empty returns 200", status == 200, str(status))
+        check("zero-token empty returns non-empty refusal", "can't help" in r["text"].lower(), str(r["text"]))
+        status, r = chat("empty_length simulate thinking-only max_tokens truncation")
+        check("length-truncated empty returns 200", status == 200, str(status))
+        check("length-truncated empty reports token limit", "token limit" in r["text"].lower(), str(r["text"]))
+        check("length finish_reason preserved", r.get("finish_reason") == "length", str(r.get("finish_reason")))
+
         print("attribution metadata (X-Chatbot-Entry + x-portkey-metadata._user)")
         status, _ = post(
             f"http://127.0.0.1:{WEB_PORT}/api/chat",

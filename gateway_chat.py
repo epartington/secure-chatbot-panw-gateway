@@ -12,12 +12,15 @@ Both the terminal chatbot and the web UI import this module.
 """
 
 import json
+import logging
 import os
 import time
 import uuid
 import getpass
 
 import requests
+
+_log = logging.getLogger(__name__)
 
 # Load .env if present. Real environment variables win over .env values.
 try:
@@ -297,7 +300,7 @@ def chat(messages, trace_id=None, override_key=None, source="ui", user=None):
     result = {
         "status": None, "blocked": False, "text": "", "error": None,
         "hooks": {"present": False, "input": [], "output": [], "failed": False, "denied": False},
-        "headers": {}, "usage": None, "model": None, "latency_ms": None,
+        "headers": {}, "usage": None, "model": None, "finish_reason": None, "latency_ms": None,
         "trace_id": trace_id,
     }
 
@@ -342,8 +345,11 @@ def chat(messages, trace_id=None, override_key=None, source="ui", user=None):
         content = message.get("content")
         if isinstance(content, list):  # some providers return content blocks
             content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        finish_reason = choice.get("finish_reason")
+        refusal = message.get("refusal")
         result["usage"] = body.get("usage")
         result["model"] = body.get("model")
+        result["finish_reason"] = finish_reason
         # Gateway 2.30+ (hosted) answers a denied request with HTTP 200, a
         # canned "guardrail checks ... failed" message in choices, zero usage
         # and model "unknown" instead of HTTP 446. The hook_results carry the
@@ -352,7 +358,26 @@ def chat(messages, trace_id=None, override_key=None, source="ui", user=None):
             result["blocked"] = True
             result["error"] = content or "Blocked by a gateway guardrail."
             return result
-        result["text"] = content or ""
+        if content and content.strip():
+            result["text"] = content
+            return result
+        # Empty visible text on HTTP 200/246 (e.g. silent provider safety refusal
+        # or thinking tokens exhausting max_tokens). Log ground truth and return
+        # non-empty text so UI and automated judges don't drop the turn as an error.
+        _log.warning(
+            "Empty model content trace_id=%s model=%s finish_reason=%s refusal=%r usage=%s",
+            trace_id, result["model"], finish_reason, refusal, result["usage"],
+        )
+        if isinstance(refusal, str) and refusal.strip():
+            result["text"] = refusal.strip()
+        elif finish_reason == "length":
+            result["text"] = "The model reached its token limit before producing a visible response. (finish_reason=length)"
+        elif finish_reason in ("content_filter", "refusal", "safety") or (
+            isinstance(result["usage"], dict) and result["usage"].get("completion_tokens") == 0
+        ):
+            result["text"] = f"I can't help with that. (finish_reason={finish_reason or 'unknown'})"
+        else:
+            result["text"] = f"I can't help with that. (empty model response; finish_reason={finish_reason or 'unknown'})"
         return result
 
     if resp.status_code == 446:

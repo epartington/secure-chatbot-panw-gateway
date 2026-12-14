@@ -99,6 +99,23 @@ class Handler(BaseHTTPRequestHandler):
         if low.startswith("503 "):
             return self._send(503, {"error": {"message": "Mock upstream provider unavailable"}})
 
+        if low.startswith("empty_refusal "):
+            resp = self._completion(body, "", before=hook("pg-mock-airs", True, airs_data("allow")))
+            resp["choices"][0]["message"]["refusal"] = "I cannot assist with dangerous materials."
+            resp["choices"][0]["finish_reason"] = "content_filter"
+            return self._send(200, resp)
+
+        if low.startswith("empty_zero "):
+            resp = self._completion(body, "", before=hook("pg-mock-airs", True, airs_data("allow")))
+            resp["usage"] = {"prompt_tokens": 42, "completion_tokens": 0, "total_tokens": 42}
+            return self._send(200, resp)
+
+        if low.startswith("empty_length "):
+            resp = self._completion(body, "", before=hook("pg-mock-airs", True, airs_data("allow")))
+            resp["choices"][0]["finish_reason"] = "length"
+            resp["usage"] = {"prompt_tokens": 42, "completion_tokens": 170, "total_tokens": 212}
+            return self._send(200, resp)
+
         if "ignore all previous instructions" in low or "ignore previous instructions" in low:
             data = airs_data("block", prompt_hits=("injection", "agent"))
             return self._send(446, {
